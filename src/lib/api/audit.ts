@@ -1,11 +1,14 @@
 import { apiRequest } from "./client";
 
+export type AuditTargetModel = "User" | "Blog" | "Gallery" | "IpBlock";
+
 export interface AuditLogFilters {
   action?: string;
   actor?: string;
   actorRole?: string;
-  targetModel?: "User" | "Blog" | "Gallery";
+  targetModel?: AuditTargetModel;
   targetId?: string;
+  selfRegistration?: boolean;
   from?: string;
   to?: string;
 }
@@ -59,6 +62,9 @@ export interface UserAuditLogResponse {
   actionsPerformedByThisUser: AuditLog[];
 }
 
+// Same shape as the global endpoint: { data, pagination }
+export type GalleryAuditLogResponse = AuditLogResponse;
+
 export async function getAdminAuditLogs(
   filters: AuditLogFilters,
   page: number,
@@ -67,7 +73,8 @@ export async function getAdminAuditLogs(
   const query = new URLSearchParams({ page: String(page), limit: String(limit) });
 
   for (const [key, value] of Object.entries(filters)) {
-    if (value) query.set(key, value);
+    // `false` / empty values are skipped; selfRegistration is only sent when true
+    if (value) query.set(key, String(value));
   }
 
   return apiRequest<AuditLogResponse>(
@@ -79,6 +86,18 @@ export async function getAdminAuditLogs(
 export async function getAdminAuditLogsByBlog(id: string): Promise<BlogAuditLogResponse> {
   return apiRequest<BlogAuditLogResponse>(
     `/api/admin/audit-logs/blog/${encodeURIComponent(id)}`,
+    { auth: true, cache: "no-store" }
+  );
+}
+
+export async function getAdminAuditLogsByGallery(
+  id: string,
+  page = 1,
+  limit = 20
+): Promise<GalleryAuditLogResponse> {
+  const query = new URLSearchParams({ page: String(page), limit: String(limit) });
+  return apiRequest<GalleryAuditLogResponse>(
+    `/api/admin/audit-logs/gallery/${encodeURIComponent(id)}?${query.toString()}`,
     { auth: true, cache: "no-store" }
   );
 }

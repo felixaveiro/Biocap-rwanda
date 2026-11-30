@@ -84,6 +84,9 @@ const ACTION_LABELS: Record<string, string> = {
   "gallery.publish": "Gallery item published",
   "gallery.unpublish": "Gallery item unpublished",
   "gallery.delete": "Gallery item deleted",
+  // IP-block action names are guesses — confirm against the action code shown in the table.
+  "ip_block.create": "IP address blocked",
+  "ip_block.delete": "IP address unblocked",
 };
 
 const EMPTY_PAGINATION: AuditLogPagination = {
@@ -99,8 +102,9 @@ type FilterForm = {
   action: string;
   actor: string;
   actorRole: string;
-  targetModel: "" | "User" | "Blog" | "Gallery";
+  targetModel: "" | "User" | "Blog" | "Gallery" | "IpBlock";
   targetId: string;
+  selfRegistration: boolean;
   fromDate: string;
   toDate: string;
 };
@@ -111,6 +115,7 @@ const EMPTY_FILTERS: FilterForm = {
   actorRole: "",
   targetModel: "",
   targetId: "",
+  selfRegistration: false,
   fromDate: "",
   toDate: "",
 };
@@ -167,7 +172,9 @@ function getCreationSource(
 ): string {
   const detail = creationLog ? getUserCreateDetail(creationLog) : null;
 
-  if (detail?.selfRegistration === true) return "Self-registered on website";
+  if (detail?.selfRegistration === true) {
+    return `Self-registered on website${creationLog?.ip ? ` · IP ${creationLog.ip}` : ""}`;
+  }
   if (detail?.createdByStaff === true) {
     return `Added by ${creationLog ? getActorName(creationLog) : "staff"}`;
   }
@@ -343,6 +350,7 @@ export default function AdminHistoryLogsPage() {
       actorRole: draftFilters.actorRole.trim() || undefined,
       targetModel: draftFilters.targetModel || undefined,
       targetId: draftFilters.targetId.trim() || undefined,
+      selfRegistration: draftFilters.selfRegistration || undefined,
       from: toIsoDate(draftFilters.fromDate),
       to: toIsoDate(draftFilters.toDate, true),
     };
@@ -610,13 +618,22 @@ export default function AdminHistoryLogsPage() {
           </label>
           <label className={LABEL_CLS} style={monoFont}>
             Actor role
-            <input
+            <select
               value={draftFilters.actorRole}
               onChange={(event) => setDraftFilters({ ...draftFilters, actorRole: event.target.value })}
-              placeholder="e.g. admin"
-              className={INPUT_CLS}
+              className={`${INPUT_CLS} cursor-pointer appearance-none`}
               style={{ fontFamily: "var(--font-body)" }}
-            />
+            >
+              <option value="">All roles</option>
+              <option value="admin">admin</option>
+              <option value="communication_officer">communication_officer</option>
+              <option value="editor">editor</option>
+              <option value="social_media_content_creator">social_media_content_creator</option>
+              <option value="media_correspondent">media_correspondent</option>
+              <option value="principal_investigator">principal_investigator</option>
+              <option value="system">system</option>
+              <option value="anonymous">anonymous</option>
+            </select>
           </label>
           <label className={LABEL_CLS} style={monoFont}>
             Target type
@@ -635,6 +652,7 @@ export default function AdminHistoryLogsPage() {
               <option value="User">User</option>
               <option value="Blog">Blog</option>
               <option value="Gallery">Gallery</option>
+              <option value="IpBlock">IP block</option>
             </select>
           </label>
           <label className={LABEL_CLS} style={monoFont}>
@@ -667,10 +685,21 @@ export default function AdminHistoryLogsPage() {
               style={{ fontFamily: "var(--font-body)" }}
             />
           </label>
-          <div className="flex items-end gap-2">
+          <label className="flex items-center gap-2 self-end pb-2.5 text-sm font-medium text-[#3A4239]">
+            <input
+              type="checkbox"
+              checked={draftFilters.selfRegistration}
+              onChange={(event) =>
+                setDraftFilters({ ...draftFilters, selfRegistration: event.target.checked })
+              }
+              className="h-4 w-4 accent-[#3F6B4F]"
+            />
+            Self-registrations only (shows request IP)
+          </label>
+          <div className="flex items-end gap-2 sm:col-span-2 lg:col-span-4 lg:justify-end">
             <button
               type="submit"
-              className="inline-flex flex-1 items-center justify-center gap-2 border border-[#3F6B4F]/40 bg-[#3F6B4F] px-4 py-2.5 text-[11px] font-semibold uppercase tracking-wide text-white transition hover:border-[#2C4B38] hover:bg-[#2C4B38]"
+              className="inline-flex flex-1 items-center justify-center gap-2 border border-[#3F6B4F]/40 bg-[#3F6B4F] px-4 py-2.5 text-[11px] font-semibold uppercase tracking-wide text-white transition hover:border-[#2C4B38] hover:bg-[#2C4B38] lg:max-w-[200px]"
             >
               <Search size={14} />
               Apply Filters

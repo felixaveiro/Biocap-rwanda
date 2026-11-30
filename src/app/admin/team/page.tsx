@@ -17,6 +17,8 @@ import {
   UserCheck,
   AlertCircle,
   RefreshCw,
+  ChevronLeft,
+  ChevronRight,
 } from "lucide-react";
 
 // ── Same editorial system as Header / Overview / BlogTable / Trash:
@@ -40,6 +42,30 @@ const plexMono = IBM_Plex_Mono({
   variable: "--font-mono",
 });
 
+const FETCH_PAGE_SIZE = 100; // batch size when loading from the API
+const TEAM_PAGE_SIZE = 10; // rows shown per page in the table
+
+type ListResponse = PaginatedResponse<User> & {
+  users?: User[];
+  totalPages?: number;
+  pagination?: { totalPages?: number; pages?: number };
+};
+
+const extractUsers = (response: ListResponse | User[]): User[] => {
+  if (Array.isArray(response)) return response;
+  if (Array.isArray(response?.data)) return response.data;
+  if (Array.isArray(response?.users)) return response.users;
+  if (Array.isArray(response?.docs)) return response.docs;
+  return [];
+};
+
+// Only confirmed accounts belong in User Management.
+// Pending / rejected registrations are handled in the Pending Accounts page.
+const isConfirmedAccount = (member: User) => {
+  const status = (member as unknown as { profileReviewStatus?: string }).profileReviewStatus;
+  return status !== "pending" && status !== "needs_attention";
+};
+
 export default function AdminTeamPage() {
   const {
     user: currentAdminUser,
@@ -51,11 +77,11 @@ export default function AdminTeamPage() {
   const [isDataLoading, setIsDataLoading] = useState(true);
   const [fetchErrorMessage, setFetchErrorMessage] = useState<string | null>(null);
 
-  // Search and Filter States
+  // Search, Filter & Pagination States
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedRoleFilter, setSelectedRoleFilter] = useState<string>("ALL");
+  const [currentPage, setCurrentPage] = useState(1);
 
-  // Wrapped in useCallback for clean React Hook dependency tracking
   const fetchTeamMembers = useCallback(async () => {
     if (!currentAdminUser || !isPermissionAllowed) return;
 
@@ -64,22 +90,46 @@ export default function AdminTeamPage() {
 
     try {
       const adminRole = currentAdminUser.role as Role;
-      const apiResponse: (PaginatedResponse<User> & { users?: User[] }) | User[] =
-        await usersApi.listUsers(adminRole);
+      const collected: User[] = [];
+      const seenIds = new Set<string>();
+      let page = 1;
+      let totalPages = 1;
 
-      // Normalize backend response regardless of payload structure
-      let extractedUsersList: User[] = [];
-      if (Array.isArray(apiResponse)) {
-        extractedUsersList = apiResponse;
-      } else if (Array.isArray(apiResponse?.data)) {
-        extractedUsersList = apiResponse.data;
-      } else if (Array.isArray(apiResponse?.users)) {
-        extractedUsersList = apiResponse.users;
-      } else if (Array.isArray(apiResponse?.docs)) {
-        extractedUsersList = apiResponse.docs;
+      // Load every page from the backend, then paginate in the UI.
+      while (page <= totalPages) {
+        const apiResponse: ListResponse | User[] = await usersApi.listUsers(adminRole, {
+          page,
+          limit: FETCH_PAGE_SIZE,
+        });
+        const batch = extractUsers(apiResponse);
+
+        let added = 0;
+        for (const member of batch) {
+          if (seenIds.has(member._id)) continue;
+          seenIds.add(member._id);
+          collected.push(member);
+          added += 1;
+        }
+
+        const reportedTotalPages = Array.isArray(apiResponse)
+          ? undefined
+          : apiResponse.pagination?.totalPages ??
+            apiResponse.pagination?.pages ??
+            apiResponse.totalPages;
+
+        if (typeof reportedTotalPages === "number") {
+          totalPages = Math.max(page, reportedTotalPages);
+        } else if (batch.length === FETCH_PAGE_SIZE && added > 0) {
+          totalPages = page + 1;
+        } else {
+          totalPages = page;
+        }
+
+        if (added === 0) break;
+        page += 1;
       }
 
-      setTeamMembersList(extractedUsersList);
+      setTeamMembersList(collected.filter(isConfirmedAccount));
     } catch (error: unknown) {
       console.error("Failed to fetch team members:", error);
       const detailedMessage =
@@ -96,7 +146,12 @@ export default function AdminTeamPage() {
     }
   }, [currentAdminUser, isPermissionAllowed, fetchTeamMembers]);
 
-  // Compute key summary metrics
+  // Go back to page 1 whenever the search or role filter changes
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [searchQuery, selectedRoleFilter]);
+
+  // Compute key summary metrics (confirmed accounts only)
   const directoryMetrics = useMemo(() => {
     const totalCount = teamMembersList.length;
 
@@ -114,12 +169,13 @@ export default function AdminTeamPage() {
 
   // Filter team members by search string and selected role
   const filteredTeamMembers = useMemo(() => {
+    const query = searchQuery.toLowerCase();
     return teamMembersList.filter((member) => {
       const fullName = `${member.firstName || ""} ${member.lastName || ""}`.toLowerCase();
       const matchesSearch =
-        fullName.includes(searchQuery.toLowerCase()) ||
-        member.email?.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        member.username?.toLowerCase().includes(searchQuery.toLowerCase());
+        fullName.includes(query) ||
+        member.email?.toLowerCase().includes(query) ||
+        member.username?.toLowerCase().includes(query);
 
       const matchesRole =
         selectedRoleFilter === "ALL" || member.role === selectedRoleFilter;
@@ -128,13 +184,17 @@ export default function AdminTeamPage() {
     });
   }, [teamMembersList, searchQuery, selectedRoleFilter]);
 
+  // Pagination (clamped so deleting the last row of a page never leaves an empty page)
+  const totalFiltered = filteredTeamMembers.length;
+  const totalPages = Math.max(1, Math.ceil(totalFiltered / TEAM_PAGE_SIZE));
+  const safePage = Math.min(currentPage, totalPages);
+  const pageStart = (safePage - 1) * TEAM_PAGE_SIZE;
+  const paginatedTeamMembers = filteredTeamMembers.slice(pageStart, pageStart + TEAM_PAGE_SIZE);
+
   const fontVars = `${fraunces.variable} ${inter.variable} ${plexMono.variable}`;
   const displayFont: React.CSSProperties = { fontFamily: "var(--font-display)" };
   const monoFont: React.CSSProperties = { fontFamily: "var(--font-mono)" };
 
-  // Ledger strip entries — same three-color language the Overview page
-  // uses (ink for neutral counts, moss for the healthy/active signal,
-  // gold for the privileged/watch signal).
   const ledgerEntries = [
     {
       label: "Total Team Members",
@@ -181,11 +241,14 @@ export default function AdminTeamPage() {
     );
   }
 
+  const pagerBtn =
+    "inline-flex items-center justify-center gap-1.5 border border-[#D9D4C6] bg-white px-4 py-2 text-[11px] font-semibold uppercase tracking-wide text-[#3A4239] transition hover:border-[#1E2620] disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:border-[#D9D4C6]";
+
   return (
     <div className={`${fontVars} min-h-screen bg-[#FAF9F5] pb-16`} style={{ fontFamily: "var(--font-body)" }}>
       <Header
         title="Team Directory"
-        subtitle="Manage active accounts, assigned roles, and platform access control"
+        subtitle="Manage confirmed accounts, assigned roles, and platform access control"
       />
 
       <main className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8">
@@ -280,11 +343,49 @@ export default function AdminTeamPage() {
         {isDataLoading ? (
           <div className="h-64 w-full animate-pulse border border-[#E2DDCF] bg-white" />
         ) : (
-          <UserTable
-            users={filteredTeamMembers}
-            currentUser={currentAdminUser}
-            onUserUpdated={fetchTeamMembers}
-          />
+          <>
+            <UserTable
+              users={paginatedTeamMembers}
+              currentUser={currentAdminUser}
+              onUserUpdated={fetchTeamMembers}
+            />
+
+            {/* ─── Pagination ───────────────────────────────────────────── */}
+            {totalFiltered > 0 && (
+              <div className="mt-4 flex flex-col items-center justify-between gap-3 sm:flex-row">
+                <p className="text-xs text-[#7A8079]">
+                  Showing{" "}
+                  <span className="font-semibold text-[#1E2620]">
+                    {pageStart + 1}–{Math.min(pageStart + TEAM_PAGE_SIZE, totalFiltered)}
+                  </span>{" "}
+                  of <span className="font-semibold text-[#1E2620]">{totalFiltered}</span> members
+                </p>
+                <div className="flex items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => setCurrentPage(Math.max(1, safePage - 1))}
+                    disabled={safePage <= 1}
+                    className={pagerBtn}
+                  >
+                    <ChevronLeft size={14} />
+                    Previous
+                  </button>
+                  <span className="text-[11px] font-semibold uppercase tracking-wide text-[#8B9188]" style={monoFont}>
+                    Page {safePage} / {totalPages}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setCurrentPage(Math.min(totalPages, safePage + 1))}
+                    disabled={safePage >= totalPages}
+                    className={pagerBtn}
+                  >
+                    Next
+                    <ChevronRight size={14} />
+                  </button>
+                </div>
+              </div>
+            )}
+          </>
         )}
       </main>
     </div>
